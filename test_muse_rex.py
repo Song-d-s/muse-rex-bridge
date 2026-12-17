@@ -750,6 +750,56 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(muse_rex.classify_screen(screen), "waiting",
                              screen)
 
+    def test_classify_numbered_approval_menu(self):
+        # Issue #22: this exact menu classified as running, so `watch`
+        # never fired and later reported a false "done".
+        screen = ("Do you want to make this edit?\n"
+                  "❯ 1. Yes\n"
+                  "  2. Yes, allow all edits this session\n"
+                  "  3. No, tell the agent what to do differently\n")
+        self.assertEqual(muse_rex.classify_screen(screen), "waiting")
+
+    def test_classify_numbered_menu_two_options(self):
+        for screen in (
+            "Apply the patch?\n❯ 1. Yes\n  2. No\n",
+            # '>' is the cursor on simpler agent UIs.
+            "Apply the patch?\n  1. Yes\n> 2. No\n",
+            # A navigation hint under the options is part of the menu.
+            "Apply the patch?\n❯ 1. Yes\n  2. No\n"
+            "↑/↓ to navigate, Enter to select\n",
+        ):
+            self.assertEqual(muse_rex.classify_screen(screen), "waiting",
+                             screen)
+
+    def test_classify_numbered_list_needs_cursor(self):
+        # Output that happens to be numbered is not a prompt.
+        self.assertEqual(muse_rex.classify_screen(
+            "Options considered:\n1. Yes\n2. No\n"), "running")
+        # One option is not a choice either.
+        self.assertEqual(muse_rex.classify_screen(
+            "Proceed?\n❯ 1. Yes\n"), "running")
+
+    def test_classify_menu_in_scrollback_stays_running(self):
+        # The menu was answered; the agent is working below it.
+        self.assertEqual(muse_rex.classify_screen(
+            "Do you want to make this edit?\n"
+            "❯ 1. Yes\n"
+            "  2. No, tell the agent what to do differently\n"
+            "edit applied; running the tests...\n"), "running")
+
+    def test_classify_running_indicator_vetoes_menu(self):
+        # Still working, so the menu above the spinner is scrollback.
+        self.assertEqual(muse_rex.classify_screen(
+            "agent: applying the edit (esc to interrupt)\n"
+            "❯ 1. Yes\n"
+            "  2. No\n"), "running")
+
+    def test_classify_menu_wins_over_error(self):
+        # Same rule as `[y/n]`: a decision the human must make beats an
+        # error line above it.
+        self.assertEqual(muse_rex.classify_screen(
+            "2 failed in 1.2s\n❯ 1. Yes\n  2. No\n"), "waiting")
+
     def test_classify_no_false_waiting_on_scrollback(self):
         # A prompt quoted in older output, with work continuing after
         # it, is not the agent blocked on input.

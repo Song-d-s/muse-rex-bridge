@@ -847,6 +847,34 @@ _WAITING_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"^[^?]{1,120}\?\s*$",   # last line is a short question
 ))
 
+# Numbered selection menus, the way Claude Code and similar agents
+# ask for approval (issue #22):
+#
+#     Do you want to make this edit?
+#     ❯ 1. Yes
+#       2. Yes, allow all edits this session
+#       3. No, tell the agent what to do differently
+#
+# The whole menu has to be the final block on screen: a menu quoted in
+# scrollback whose answer was already given must not fire. A cursor on
+# exactly one of two or more consecutively numbered options is the
+# signal; cursor glyphs vary by agent and terminal, so the common ones
+# are accepted.
+_MENU_OPTION_RE = re.compile(
+    r"^(?P<cursor>[❯▶►»→>])?\s*(?P<num>\d{1,2})[.)]\s+\S")
+# Some agents draw one short navigation hint under the options. It is
+# part of the menu, not output, so it may follow them; anything else
+# after the options means the menu is scrollback.
+_MENU_FOOTER_RE = re.compile(
+    r"(?:[↑↓←→]|arrow keys?|enter to (?:select|confirm|choose)"
+    r"|esc(?:ape)? to (?:cancel|go back|exit))", re.IGNORECASE)
+# A visible running spinner vetoes the menu: the agent has already moved
+# on and is working, whatever older menu is still on screen. Only the
+# canonical indicator is trusted; "esc to cancel" is menu footer text.
+_RUNNING_HINT_RE = re.compile(
+    r"\besc(?:ape)? to interrupt\b|\bctrl\+c to interrupt\b",
+    re.IGNORECASE)
+
 # Error patterns, matched against the last lines only for the same
 # reason: an old traceback in scrollback that the agent already fixed
 # should not report "error" forever. The final lines are the agent's
@@ -861,6 +889,29 @@ _ERROR_RES = tuple(re.compile(p) for p in (
 ))
 
 
+def _is_numbered_menu(lines: Sequence[str]) -> bool:
+    """True when *lines* ends with a numbered selection menu.
+
+    Requires the options to reach the end of the screen (at most one
+    navigation-hint footer under them), to be numbered 1..n in order
+    with no gaps, and to carry a cursor on exactly one of them.
+    """
+    end = len(lines)
+    if (end and not _MENU_OPTION_RE.match(lines[end - 1])
+            and _MENU_FOOTER_RE.search(lines[end - 1])):
+        end -= 1
+    start = end
+    while start > 0 and _MENU_OPTION_RE.match(lines[start - 1]):
+        start -= 1
+    options = [_MENU_OPTION_RE.match(ln) for ln in lines[start:end]]
+    if len(options) < 2:
+        return False
+    numbers = [int(m.group("num")) for m in options]
+    if numbers != list(range(1, len(options) + 1)):
+        return False
+    return sum(1 for m in options if m.group("cursor")) == 1
+
+
 def classify_screen(screen: str) -> str:
     """Classify a pane screen as "waiting", "error", or "running".
 
@@ -871,11 +922,20 @@ def classify_screen(screen: str) -> str:
     over consecutive polls. Waiting is checked before error: a pane
     asking "tests failed, fix them? [y/n]" needs the human either
     way, and "waiting" is the actionable state.
+
+    Two prompt shapes are recognised as waiting: a `[y/n]`-style line
+    as the last line, and a numbered selection menu (see
+    :func:`_is_numbered_menu`) as the final block on screen. A running
+    indicator such as "esc to interrupt" vetoes the menu, because the
+    agent is working again and an older menu is scrollback.
     """
     lines = [ln.rstrip() for ln in sanitize_terminal(screen).splitlines()
              if ln.strip()]
     tail = lines[-5:]
     if tail and any(rx.search(tail[-1]) for rx in _WAITING_RES):
+        return "waiting"
+    if (not any(_RUNNING_HINT_RE.search(ln) for ln in tail)
+            and _is_numbered_menu(lines[-20:])):
         return "waiting"
     if any(rx.search(ln) for ln in lines[-10:] for rx in _ERROR_RES):
         return "error"
